@@ -1,7 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { userLabel } from "@/lib/profile-label";
 import { parseJoinInput } from "@/lib/rooms/code";
@@ -9,11 +9,22 @@ import { createRoom } from "@/lib/rooms/room-service";
 
 export function HomeContent() {
   const router = useRouter();
-  const { user, loading, signInWithGoogle, signInAnonymously, signOut } =
-    useAuth();
+  const searchParams = useSearchParams();
+  const { user, loading, signInWithGoogle, signInAsGuest, signOut } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [joinInput, setJoinInput] = useState("");
+  const [guestNameOpen, setGuestNameOpen] = useState(false);
+  const [guestName, setGuestName] = useState("");
+  const [kickedFromRoom, setKickedFromRoom] = useState(false);
+
+  const GUEST_NAME_MAX = 40;
+
+  useEffect(() => {
+    if (searchParams.get("kicked") !== "1") return;
+    setKickedFromRoom(true);
+    router.replace("/", { scroll: false });
+  }, [searchParams, router]);
 
   async function run(action: () => Promise<void>) {
     setError(null);
@@ -68,6 +79,15 @@ export function HomeContent() {
             from the room lobby.
           </p>
         </div>
+
+        {kickedFromRoom ? (
+          <p
+            className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-sm text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100"
+            role="status"
+          >
+            You were removed from the room by the host.
+          </p>
+        ) : null}
 
         <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           {loading ? (
@@ -129,6 +149,63 @@ export function HomeContent() {
                 Sign out
               </button>
             </div>
+          ) : guestNameOpen ? (
+            <div className="space-y-4 text-left">
+              <div className="space-y-2">
+                <label
+                  htmlFor="guest-display-name"
+                  className="block text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400"
+                >
+                  Display name
+                </label>
+                <input
+                  id="guest-display-name"
+                  type="text"
+                  value={guestName}
+                  onChange={(e) =>
+                    setGuestName(
+                      e.target.value.slice(0, GUEST_NAME_MAX),
+                    )
+                  }
+                  placeholder="How others see you in the room"
+                  autoComplete="nickname"
+                  className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 outline-none ring-zinc-400 placeholder:text-zinc-400 focus:ring-2 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  disabled={busy}
+                />
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGuestNameOpen(false);
+                    setGuestName("");
+                    setError(null);
+                  }}
+                  disabled={busy}
+                  className="rounded-full border border-zinc-300 bg-transparent px-4 py-2.5 text-sm font-medium text-zinc-900 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-100 dark:hover:bg-zinc-900"
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    run(async () => {
+                      const name = guestName.trim();
+                      if (!name) {
+                        throw new Error("Enter a display name.");
+                      }
+                      await signInAsGuest(name);
+                      setGuestNameOpen(false);
+                      setGuestName("");
+                    })
+                  }
+                  disabled={busy}
+                  className="rounded-full bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                >
+                  Continue
+                </button>
+              </div>
+            </div>
           ) : (
             <div className="flex flex-col gap-3 sm:flex-row sm:justify-center">
               <button
@@ -141,7 +218,10 @@ export function HomeContent() {
               </button>
               <button
                 type="button"
-                onClick={() => run(() => signInAnonymously())}
+                onClick={() => {
+                  setError(null);
+                  setGuestNameOpen(true);
+                }}
                 disabled={busy}
                 className="rounded-full border border-zinc-300 bg-transparent px-4 py-2.5 text-sm font-medium text-zinc-900 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-100 dark:hover:bg-zinc-900"
               >

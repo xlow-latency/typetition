@@ -3,11 +3,20 @@ import { HomeContent } from "./home-content";
 
 const mockUseAuth = jest.fn();
 
+const mockReplace = jest.fn();
+const mockSearchParamsGet = jest.fn((key: string): string | null => {
+  void key;
+  return null;
+});
+
 jest.mock("next/navigation", () => ({
   useRouter: () => ({
     push: jest.fn(),
-    replace: jest.fn(),
+    replace: mockReplace,
     prefetch: jest.fn(),
+  }),
+  useSearchParams: () => ({
+    get: mockSearchParamsGet,
   }),
 }));
 
@@ -24,7 +33,7 @@ function authState(overrides: Record<string, unknown> = {}) {
     user: null,
     loading: false,
     signInWithGoogle: jest.fn().mockResolvedValue(undefined),
-    signInAnonymously: jest.fn().mockResolvedValue(undefined),
+    signInAsGuest: jest.fn().mockResolvedValue(undefined),
     signOut: jest.fn().mockResolvedValue(undefined),
     ...overrides,
   };
@@ -33,7 +42,23 @@ function authState(overrides: Record<string, unknown> = {}) {
 describe("HomeContent", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockSearchParamsGet.mockReturnValue(null);
     mockUseAuth.mockReturnValue(authState());
+  });
+
+  it("shows kicked message and clears query when kicked=1", async () => {
+    mockSearchParamsGet.mockImplementation((key: string) =>
+      key === "kicked" ? "1" : null,
+    );
+
+    render(<HomeContent />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/removed from the room by the host/i),
+      ).toBeInTheDocument();
+    });
+    expect(mockReplace).toHaveBeenCalledWith("/", { scroll: false });
   });
 
   it("shows loading copy while session is resolving", () => {
@@ -93,7 +118,7 @@ describe("HomeContent", () => {
     expect(screen.getByText("ada@example.com")).toBeInTheDocument();
   });
 
-  it("shows Guest for anonymous users", () => {
+  it("shows Guest for anonymous users without a display name", () => {
     mockUseAuth.mockReturnValue(
       authState({
         user: {
@@ -108,6 +133,23 @@ describe("HomeContent", () => {
     render(<HomeContent />);
 
     expect(screen.getByText("Guest")).toBeInTheDocument();
+  });
+
+  it("shows chosen display name for anonymous users", () => {
+    mockUseAuth.mockReturnValue(
+      authState({
+        user: {
+          uid: "anon-id-here",
+          displayName: "River",
+          email: null,
+          isAnonymous: true,
+        },
+      }),
+    );
+
+    render(<HomeContent />);
+
+    expect(screen.getByText("River")).toBeInTheDocument();
   });
 
   it("truncates uid when no name or email", () => {
@@ -140,16 +182,20 @@ describe("HomeContent", () => {
     });
   });
 
-  it("calls signInAnonymously when guest is clicked", async () => {
-    const signInAnonymously = jest.fn().mockResolvedValue(undefined);
-    mockUseAuth.mockReturnValue(authState({ signInAnonymously }));
+  it("collects display name then calls signInAsGuest", async () => {
+    const signInAsGuest = jest.fn().mockResolvedValue(undefined);
+    mockUseAuth.mockReturnValue(authState({ signInAsGuest }));
 
     render(<HomeContent />);
 
     fireEvent.click(screen.getByRole("button", { name: /continue as guest/i }));
 
+    const input = screen.getByLabelText(/display name/i);
+    fireEvent.change(input, { target: { value: "River" } });
+    fireEvent.click(screen.getByRole("button", { name: /^continue$/i }));
+
     await waitFor(() => {
-      expect(signInAnonymously).toHaveBeenCalledTimes(1);
+      expect(signInAsGuest).toHaveBeenCalledWith("River");
     });
   });
 
