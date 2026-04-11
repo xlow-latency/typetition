@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { userLabel } from "@/lib/profile-label";
 import { parseJoinInput } from "@/lib/rooms/code";
@@ -17,14 +17,69 @@ export function HomeContent() {
   const [guestNameOpen, setGuestNameOpen] = useState(false);
   const [guestName, setGuestName] = useState("");
   const [kickedFromRoom, setKickedFromRoom] = useState(false);
+  const [headline, setHeadline] = useState("Real-time typing competitions");
+  const [phraseIndex, setPhraseIndex] = useState(0);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
   const GUEST_NAME_MAX = 40;
+  const kickedFlag = searchParams.get("kicked");
 
   useEffect(() => {
-    if (searchParams.get("kicked") !== "1") return;
+    if (kickedFlag !== "1") return;
     setKickedFromRoom(true);
     router.replace("/", { scroll: false });
-  }, [searchParams, router]);
+  }, [kickedFlag, router]);
+
+  const headlinePhrases = useMemo(
+    () => [
+      "Real-time typing competitions",
+      "Race friends in the browser",
+      "Host live typing battles",
+    ],
+    [],
+  );
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const handleChange = () => setPrefersReducedMotion(mediaQuery.matches);
+    handleChange();
+    mediaQuery.addEventListener("change", handleChange);
+    return () => mediaQuery.removeEventListener("change", handleChange);
+  }, []);
+
+  useEffect(() => {
+    if (prefersReducedMotion) {
+      setHeadline(headlinePhrases[phraseIndex]);
+      return;
+    }
+
+    const current = headlinePhrases[phraseIndex];
+
+    if (!isDeleting && headline === current) {
+      const pause = setTimeout(() => setIsDeleting(true), 1200);
+      return () => clearTimeout(pause);
+    }
+
+    if (isDeleting && headline === "") {
+      setIsDeleting(false);
+      setPhraseIndex((phraseIndex + 1) % headlinePhrases.length);
+      return;
+    }
+
+    const nextText = isDeleting
+      ? current.slice(0, Math.max(0, headline.length - 1))
+      : current.slice(0, headline.length + 1);
+    const delay = isDeleting ? 35 : 85;
+    const tick = setTimeout(() => setHeadline(nextText), delay);
+    return () => clearTimeout(tick);
+  }, [
+    headline,
+    headlinePhrases,
+    isDeleting,
+    phraseIndex,
+    prefersReducedMotion,
+  ]);
 
   async function run(action: () => Promise<void>) {
     setError(null);
@@ -66,23 +121,35 @@ export function HomeContent() {
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center px-6 py-16">
-      <div className="w-full max-w-lg space-y-8 text-center">
-        <div className="space-y-3">
-          <p className="text-sm font-medium uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
-            Typetition
-          </p>
-          <h1 className="text-balance text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 sm:text-4xl">
-            Real-time typing competitions
-          </h1>
-          <p className="text-pretty text-base leading-relaxed text-zinc-600 dark:text-zinc-400">
-            Sign in to create a room or join with a code or link. Invite others
-            from the room lobby.
+      <div className="w-full max-w-3xl space-y-8 text-center">
+        <div className="space-y-5">
+          <div className="mx-auto inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-white px-4 py-2 text-sm font-medium text-zinc-700 shadow-sm dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
+            <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden />
+            <span>Typetition</span>
+            <span className="text-xs font-normal text-zinc-500 dark:text-zinc-400">
+              Multiplayer typing races
+            </span>
+          </div>
+          <div className="space-y-3">
+            <h1 className="text-balance text-4xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 sm:text-5xl">
+              Typetition
+            </h1>
+            <p className="text-balance text-2xl font-medium leading-tight text-zinc-800 dark:text-zinc-100 sm:text-3xl">
+              <span>{headline}</span>
+              {!prefersReducedMotion ? (
+                <span className="ml-1 inline-block h-7 w-px align-middle animate-pulse bg-current" />
+              ) : null}
+            </p>
+          </div>
+          <p className="text-pretty text-base leading-relaxed text-zinc-600 dark:text-zinc-400 sm:text-lg">
+            Create private rooms, invite friends, and race in real time with live
+            results and a spectator-friendly view.
           </p>
         </div>
 
         {kickedFromRoom ? (
           <p
-            className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-sm text-amber-950 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100"
+            className="mx-auto max-w-2xl rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-sm text-amber-950 shadow-sm dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100"
             role="status"
           >
             You were removed from the room by the host.

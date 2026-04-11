@@ -1,10 +1,10 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { ThemeProvider } from "next-themes";
 import { HomeContent } from "./home-content";
 
 const mockUseAuth = jest.fn();
-
 const mockReplace = jest.fn();
-const mockSearchParamsGet = jest.fn((key: string): string | null => {
+const mockSearchParamsGet = jest.fn((key: string) => {
   void key;
   return null;
 });
@@ -28,6 +28,20 @@ jest.mock("@/components/providers/auth-provider", () => ({
   useAuth: () => mockUseAuth(),
 }));
 
+Object.defineProperty(window, "matchMedia", {
+  writable: true,
+  value: jest.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: jest.fn(),
+    removeEventListener: jest.fn(),
+    addListener: jest.fn(),
+    removeListener: jest.fn(),
+    dispatchEvent: jest.fn(),
+  })),
+});
+
 function authState(overrides: Record<string, unknown> = {}) {
   return {
     user: null,
@@ -37,6 +51,14 @@ function authState(overrides: Record<string, unknown> = {}) {
     signOut: jest.fn().mockResolvedValue(undefined),
     ...overrides,
   };
+}
+
+function renderHome() {
+  return render(
+    <ThemeProvider attribute="class">
+      <HomeContent />
+    </ThemeProvider>,
+  );
 }
 
 describe("HomeContent", () => {
@@ -51,7 +73,7 @@ describe("HomeContent", () => {
       key === "kicked" ? "1" : null,
     );
 
-    render(<HomeContent />);
+    renderHome();
 
     await waitFor(() => {
       expect(
@@ -64,7 +86,7 @@ describe("HomeContent", () => {
   it("shows loading copy while session is resolving", () => {
     mockUseAuth.mockReturnValue(authState({ loading: true }));
 
-    render(<HomeContent />);
+    renderHome();
 
     expect(screen.getByText(/checking session/i)).toBeInTheDocument();
     expect(
@@ -73,7 +95,7 @@ describe("HomeContent", () => {
   });
 
   it("shows sign-in actions when signed out", () => {
-    render(<HomeContent />);
+    renderHome();
 
     expect(
       screen.getByRole("button", { name: /continue with google/i }),
@@ -95,7 +117,7 @@ describe("HomeContent", () => {
       }),
     );
 
-    render(<HomeContent />);
+    renderHome();
 
     expect(screen.getByText("Ada")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /sign out/i })).toBeInTheDocument();
@@ -113,7 +135,7 @@ describe("HomeContent", () => {
       }),
     );
 
-    render(<HomeContent />);
+    renderHome();
 
     expect(screen.getByText("ada@example.com")).toBeInTheDocument();
   });
@@ -130,7 +152,7 @@ describe("HomeContent", () => {
       }),
     );
 
-    render(<HomeContent />);
+    renderHome();
 
     expect(screen.getByText("Guest")).toBeInTheDocument();
   });
@@ -147,7 +169,7 @@ describe("HomeContent", () => {
       }),
     );
 
-    render(<HomeContent />);
+    renderHome();
 
     expect(screen.getByText("River")).toBeInTheDocument();
   });
@@ -164,7 +186,7 @@ describe("HomeContent", () => {
       }),
     );
 
-    render(<HomeContent />);
+    renderHome();
 
     expect(screen.getByText("abcdefgh…")).toBeInTheDocument();
   });
@@ -173,7 +195,7 @@ describe("HomeContent", () => {
     const signInWithGoogle = jest.fn().mockResolvedValue(undefined);
     mockUseAuth.mockReturnValue(authState({ signInWithGoogle }));
 
-    render(<HomeContent />);
+    renderHome();
 
     fireEvent.click(screen.getByRole("button", { name: /continue with google/i }));
 
@@ -186,7 +208,7 @@ describe("HomeContent", () => {
     const signInAsGuest = jest.fn().mockResolvedValue(undefined);
     mockUseAuth.mockReturnValue(authState({ signInAsGuest }));
 
-    render(<HomeContent />);
+    renderHome();
 
     fireEvent.click(screen.getByRole("button", { name: /continue as guest/i }));
 
@@ -213,7 +235,7 @@ describe("HomeContent", () => {
       }),
     );
 
-    render(<HomeContent />);
+    renderHome();
 
     fireEvent.click(screen.getByRole("button", { name: /sign out/i }));
 
@@ -228,7 +250,7 @@ describe("HomeContent", () => {
       .mockRejectedValue(new Error("popup blocked"));
     mockUseAuth.mockReturnValue(authState({ signInWithGoogle }));
 
-    render(<HomeContent />);
+    renderHome();
 
     fireEvent.click(screen.getByRole("button", { name: /continue with google/i }));
 
