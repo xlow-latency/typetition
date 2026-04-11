@@ -14,5 +14,10 @@ function getFirebaseApp() {
 
 const app = getFirebaseApp();
 
+/** Named DB id (e.g. `typetition`). Omit or leave empty to use the default database. */
+const firestoreDatabaseId = process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID?.trim();
+
 export const auth = getAuth(app);
-export const db = getFirestore(app);
+export const db = firestoreDatabaseId
+  ? getFirestore(app, firestoreDatabaseId)
+  : getFirestore(app);

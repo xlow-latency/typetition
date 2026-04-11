@@ -3,6 +3,18 @@ import { HomeContent } from "./home-content";
 
 const mockUseAuth = jest.fn();
 
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: jest.fn(),
+    replace: jest.fn(),
+    prefetch: jest.fn(),
+  }),
+}));
+
+jest.mock("@/lib/rooms/room-service", () => ({
+  createRoom: jest.fn(() => Promise.resolve({ code: "TEST1234" })),
+}));
+
 jest.mock("@/components/providers/auth-provider", () => ({
   useAuth: () => mockUseAuth(),
 }));
