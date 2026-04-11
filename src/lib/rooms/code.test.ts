@@ -1,4 +1,11 @@
-import { generateRoomCode, parseJoinInput } from "./code";
+import { generateRoomCode, obscuredRoomCode, parseJoinInput } from "./code";
+
+describe("obscuredRoomCode", () => {
+  it("masks with asterisks matching length (min 8)", () => {
+    expect(obscuredRoomCode("AB")).toBe("********");
+    expect(obscuredRoomCode("12345678")).toBe("********");
+  });
+});
 
 describe("generateRoomCode", () => {
   it("returns a fixed-length uppercase code", () => {

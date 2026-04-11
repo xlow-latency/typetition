@@ -7,13 +7,33 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { userLabel } from "@/lib/profile-label";
 import {
   ensureInRoom,
+  ERR_ROOM_NOT_OPEN_FOR_JOIN,
+  finalizeRaceIfComplete,
   kickMember,
   leaveRoom,
+  startRace,
   subscribeToMembers,
+  subscribeToSpectators,
   subscribeToOwnMembership,
   subscribeToRoom,
 } from "@/lib/rooms/room-service";
-import type { MemberDocument, RoomDocument } from "@/lib/rooms/types";
+import type {
+  MemberDocument,
+  RoomDocument,
+  SpectatorDocument,
+} from "@/lib/rooms/types";
+import { SpectatorListReadOnly } from "@/components/room/spectator-list";
+import {
+  RoomCountdown,
+  RoomResults,
+  RoomTypingRace,
+} from "@/components/room/room-game";
+import { obscuredRoomCode } from "@/lib/rooms/code";
+import {
+  getRaceStartMs,
+  isBeforeRaceStart,
+  isRaceTypingPhase,
+} from "@/lib/typing/race-time";
 
 export function RoomLobby({ routeCode }: { routeCode: string }) {
   const router = useRouter();
@@ -23,10 +43,15 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     undefined,
   );
   const [members, setMembers] = useState<Record<string, MemberDocument>>({});
+  const [spectators, setSpectators] = useState<
+    Record<string, SpectatorDocument>
+  >({});
   const [error, setError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [kickingUid, setKickingUid] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const hadMemberDoc = useRef(false);
 
   const roomLink = useMemo(() => {
@@ -55,6 +80,23 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
       setLeaving(false);
     }
   }, [user, code, router]);
+
+  const handleStartRace = useCallback(async () => {
+    if (!user || !room) return;
+    if (Object.keys(members).length < 2) {
+      setError("At least two people are required to start a race.");
+      return;
+    }
+    setStarting(true);
+    setError(null);
+    try {
+      await startRace(code, user.uid);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not start the race.");
+    } finally {
+      setStarting(false);
+    }
+  }, [user, room, code, members]);
 
   const handleKick = useCallback(
     async (targetUid: string) => {
@@ -90,6 +132,21 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     };
   }, [code]);
 
+  useEffect(() => {
+    if (!code || !room || (room.status !== "racing" && room.status !== "done")) {
+      setSpectators({});
+      return;
+    }
+    const unsub = subscribeToSpectators(
+      code,
+      (s) => setSpectators(s),
+      (e) => setError(e.message),
+    );
+    return () => {
+      unsub();
+    };
+  }, [code, room?.status]);
+
   /** If our member doc is removed (kicked or room ended), leave the lobby UI. */
   useEffect(() => {
     if (!user || !code) return;
@@ -123,6 +180,16 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
         await ensureInRoom(code, user.uid, userLabel(user));
         if (!cancelled) setJoining(false);
       } catch (e) {
+        if (
+          e instanceof Error &&
+          e.message === ERR_ROOM_NOT_OPEN_FOR_JOIN
+        ) {
+          if (!cancelled) {
+            setJoining(false);
+            router.replace(`/room/${code}/watch`);
+          }
+          return;
+        }
         const message =
           e instanceof Error ? e.message : "Could not join this room.";
         if (!cancelled) {
@@ -134,7 +201,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, user, code]);
+  }, [authLoading, user, code, router]);
 
   const memberEntries = Object.entries(members).sort(
     ([, a], [, b]) =>
@@ -145,6 +212,25 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     user && room && user.uid === room.hostId,
   );
 
+  const isParticipant = Boolean(user && members[user.uid]);
+
+  const roomCodeRevealed =
+    Boolean(room && (isHost || room.status !== "lobby"));
+
+  /** Smooth countdown / phase transitions while a race is in progress. */
+  useEffect(() => {
+    if (!room || room.status !== "racing") return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 100);
+    return () => clearInterval(id);
+  }, [room?.status]);
+
+  /** Host closes the room when everyone has a finish time. */
+  useEffect(() => {
+    if (!user || !room || user.uid !== room.hostId) return;
+    if (room.status !== "racing") return;
+    void finalizeRaceIfComplete(code, user.uid, members);
+  }, [user, room, code, members]);
+
   if (!code) {
     return (
       <p className="text-sm text-red-600 dark:text-red-400">Invalid room.</p>
@@ -152,7 +238,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-lg flex-col gap-6 px-6 py-12">
+    <div className="mx-auto flex w-full min-w-0 max-w-2xl flex-col gap-6 px-6 py-12">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           href="/"
@@ -174,11 +260,12 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
 
       <div className="space-y-1">
         <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-          Room lobby
+          Typing room
         </h1>
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
-          Share the link or code so others can join. Live racing comes in a
-          later step.
+          {isHost
+            ? "Invite players with the link or code (only you can copy them before the race starts). Start when everyone’s ready."
+            : "The host admits people by sharing the invite. The room code stays hidden here until the race starts."}
         </p>
       </div>
 
@@ -209,7 +296,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
 
       {room === null && !joining && user ? (
         <p className="text-sm text-red-600 dark:text-red-400" role="alert">
-          This room does not exist or was removed.
+          This room does not exist or the host closed it.
         </p>
       ) : null}
 
@@ -219,66 +306,177 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
         </p>
       ) : null}
 
-      {room && user ? (
-        <div className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+      {room && user && (isParticipant || room.status === "lobby") ? (
+        <div className="w-full min-w-0 space-y-4 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           <div>
             <p className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
               Room code
             </p>
-            <p className="font-mono text-2xl font-semibold tracking-widest text-zinc-900 dark:text-zinc-50">
-              {room.code}
+            <p
+              className="font-mono text-2xl font-semibold tracking-widest text-zinc-900 dark:text-zinc-50"
+              aria-label={roomCodeRevealed ? `Room code ${room.code}` : "Room code hidden until race starts"}
+            >
+              {roomCodeRevealed ? room.code : obscuredRoomCode(room.code)}
             </p>
           </div>
 
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <button
-              type="button"
-              onClick={() => void copyText(roomLink)}
-              className="rounded-full bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-            >
-              Copy meeting link
-            </button>
-            <button
-              type="button"
-              onClick={() => void copyText(room.code)}
-              className="rounded-full border border-zinc-300 bg-transparent px-4 py-2.5 text-sm font-medium text-zinc-900 hover:bg-zinc-50 dark:border-zinc-600 dark:text-zinc-100 dark:hover:bg-zinc-900"
-            >
-              Copy code
-            </button>
-          </div>
+          {isHost ? (
+            <div className="space-y-3 rounded-xl border border-dashed border-zinc-300 bg-zinc-50/80 p-4 dark:border-zinc-600 dark:bg-zinc-900/40">
+              <div>
+                <p className="text-sm font-medium text-zinc-900 dark:text-zinc-50">
+                  Invite &amp; admit
+                </p>
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  Only you can copy the room link — share them so others can join
+                  the room before the race starts.
+                </p>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={() => void copyText(roomLink)}
+                  className="rounded-full bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                >
+                  Copy meeting link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copyText(room.code)}
+                  className="rounded-full border border-zinc-300 bg-transparent px-4 py-2.5 text-sm font-medium text-zinc-900 hover:bg-zinc-50 dark:border-zinc-600 dark:text-zinc-100 dark:hover:bg-zinc-900"
+                >
+                  Copy code
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {room.status === "racing" && getRaceStartMs(room) == null ? (
+            <p className="text-sm text-zinc-500 dark:text-zinc-400">
+              Preparing race…
+            </p>
+          ) : null}
+
+          {room.status === "lobby" && isHost ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void handleStartRace()}
+                  disabled={
+                    starting ||
+                    joining ||
+                    leaving ||
+                    memberEntries.length < 2
+                  }
+                  className="rounded-full bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {starting ? "Starting…" : "Start race"}
+                </button>
+                <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                  Everyone in the room will get the same short passage.
+                </p>
+              </div>
+              {memberEntries.length < 2 ? (
+                <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                  Waiting for at least one more player — you need two people to
+                  start.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {room.status === "lobby" && !isHost ? (
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Waiting for the host to start the race…
+            </p>
+          ) : null}
+
+          {room.status === "racing" && isBeforeRaceStart(room, nowMs) ? (
+            <RoomCountdown room={room} nowMs={nowMs} />
+          ) : null}
+
+          {room.status === "racing" &&
+          isRaceTypingPhase(room, nowMs) &&
+          room.passageText ? (
+            <RoomTypingRace
+              code={code}
+              room={room}
+              userId={user.uid}
+              members={members}
+              onError={(msg) => setError(msg)}
+              nowMs={nowMs}
+            />
+          ) : null}
+
+          {room.status === "done" ? (
+            <RoomResults room={room} members={members} />
+          ) : null}
 
           <div>
             <p className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
               People ({memberEntries.length})
             </p>
             <ul className="space-y-2">
-              {memberEntries.map(([uid, m]) => (
-                <li
-                  key={uid}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-zinc-100 px-3 py-2 text-sm dark:border-zinc-800"
-                >
-                  <span className="min-w-0 flex-1 text-zinc-900 dark:text-zinc-100">
-                    {m.label}
-                    {uid === room.hostId ? (
-                      <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">
-                        (host)
+              {memberEntries.map(([uid, m]) => {
+                const passageLen = room.passageText?.length ?? 0;
+                const pct =
+                  passageLen > 0
+                    ? Math.min(
+                        100,
+                        Math.round(((m.typedIndex ?? 0) / passageLen) * 100),
+                      )
+                    : 0;
+                const showProgress =
+                  (room.status === "racing" || room.status === "done") &&
+                  passageLen > 0;
+                return (
+                  <li
+                    key={uid}
+                    className="rounded-lg border border-zinc-100 px-3 py-2 text-sm dark:border-zinc-800"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 flex-1 text-zinc-900 dark:text-zinc-100">
+                        {m.label}
+                        {uid === room.hostId ? (
+                          <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">
+                            (host)
+                          </span>
+                        ) : null}
+                        {m.finishedAt ? (
+                          <span className="ml-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                            Done
+                            {typeof m.wpm === "number" ? ` · ${m.wpm} WPM` : ""}
+                          </span>
+                        ) : null}
                       </span>
+                      {isHost && uid !== room.hostId ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleKick(uid)}
+                          disabled={Boolean(kickingUid) || joining || leaving}
+                          className="shrink-0 rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        >
+                          {kickingUid === uid ? "…" : "Kick"}
+                        </button>
+                      ) : null}
+                    </div>
+                    {showProgress ? (
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-[width] duration-200"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
                     ) : null}
-                  </span>
-                  {isHost && uid !== room.hostId ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleKick(uid)}
-                      disabled={Boolean(kickingUid) || joining || leaving}
-                      className="shrink-0 rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                    >
-                      {kickingUid === uid ? "…" : "Kick"}
-                    </button>
-                  ) : null}
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           </div>
+
+          {room.status === "racing" || room.status === "done" ? (
+            <SpectatorListReadOnly spectators={spectators} />
+          ) : null}
         </div>
       ) : null}
     </div>
