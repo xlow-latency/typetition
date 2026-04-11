@@ -9,7 +9,7 @@ export default async function RoomWatchPage(props: Props) {
 
   return (
     <div className="flex min-h-full flex-1 flex-col bg-zinc-50 font-sans dark:bg-black">
-      <RoomWatch routeCode={code} />
+      <RoomWatch key={code} routeCode={code} />
     </div>
   );
 }

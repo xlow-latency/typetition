@@ -43,7 +43,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     undefined,
   );
   const [members, setMembers] = useState<Record<string, MemberDocument>>({});
-  const [spectators, setSpectators] = useState<
+  const [spectatorsSnapshot, setSpectatorsSnapshot] = useState<
     Record<string, SpectatorDocument>
   >({});
   const [error, setError] = useState<string | null>(null);
@@ -58,6 +58,18 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     if (typeof window === "undefined") return "";
     return `${window.location.origin}/room/${code}`;
   }, [code]);
+
+  const spectators = useMemo(() => {
+    if (
+      !room ||
+      (room.status !== "racing" && room.status !== "done")
+    ) {
+      return {};
+    }
+    return spectatorsSnapshot;
+  }, [room, spectatorsSnapshot]);
+
+  const roomStatus = room?.status;
 
   const copyText = useCallback(async (text: string) => {
     try {
@@ -133,19 +145,18 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
   }, [code]);
 
   useEffect(() => {
-    if (!code || !room || (room.status !== "racing" && room.status !== "done")) {
-      setSpectators({});
+    if (!code || (roomStatus !== "racing" && roomStatus !== "done")) {
       return;
     }
     const unsub = subscribeToSpectators(
       code,
-      (s) => setSpectators(s),
+      (s) => setSpectatorsSnapshot(s),
       (e) => setError(e.message),
     );
     return () => {
       unsub();
     };
-  }, [code, room?.status]);
+  }, [code, roomStatus]);
 
   /** If our member doc is removed (kicked or room ended), leave the lobby UI. */
   useEffect(() => {
@@ -219,10 +230,10 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
 
   /** Smooth countdown / phase transitions while a race is in progress. */
   useEffect(() => {
-    if (!room || room.status !== "racing") return;
+    if (roomStatus !== "racing") return;
     const id = window.setInterval(() => setNowMs(Date.now()), 100);
     return () => clearInterval(id);
-  }, [room?.status]);
+  }, [roomStatus]);
 
   /** Host closes the room when everyone has a finish time. */
   useEffect(() => {
@@ -399,6 +410,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
           isRaceTypingPhase(room, nowMs) &&
           room.passageText ? (
             <RoomTypingRace
+              key={`${code}-${String(getRaceStartMs(room))}`}
               code={code}
               room={room}
               userId={user.uid}

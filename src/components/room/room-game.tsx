@@ -92,9 +92,8 @@ export function RoomTypingRace({
 
   const typingPhase = isRaceTypingPhase(room, nowMs);
 
-  const [localIndex, setLocalIndex] = useState(0);
-  const [localErrors, setLocalErrors] = useState(0);
-  const enteredTyping = useRef(false);
+  const [localIndex, setLocalIndex] = useState(() => mine?.typedIndex ?? 0);
+  const [localErrors, setLocalErrors] = useState(() => mine?.errorCount ?? 0);
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPatch = useRef<MemberRacePatch | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -108,18 +107,6 @@ export function RoomTypingRace({
   useEffect(() => {
     localIndexRef.current = localIndex;
   }, [localIndex]);
-
-  useEffect(() => {
-    if (!typingPhase || finished) {
-      enteredTyping.current = false;
-      return;
-    }
-    if (!enteredTyping.current) {
-      enteredTyping.current = true;
-      setLocalIndex(mine?.typedIndex ?? 0);
-      setLocalErrors(mine?.errorCount ?? 0);
-    }
-  }, [typingPhase, finished, mine?.typedIndex, mine?.errorCount]);
 
   useEffect(() => {
     if (!typingPhase || finished) return;
