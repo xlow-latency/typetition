@@ -32,14 +32,27 @@ describe("userLabel", () => {
     ).toBe("a@x.com");
   });
 
-  it("returns Guest for anonymous users", () => {
+  it("returns Guest for anonymous users without a display name", () => {
     expect(
       userLabel(
         mockUser({
           uid: "1",
+          displayName: null,
           isAnonymous: true,
         }),
       ),
     ).toBe("Guest");
+  });
+
+  it("uses display name for anonymous users when set", () => {
+    expect(
+      userLabel(
+        mockUser({
+          uid: "1",
+          displayName: "River",
+          isAnonymous: true,
+        }),
+      ),
+    ).toBe("River");
   });
 });

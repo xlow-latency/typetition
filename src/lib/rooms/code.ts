@@ -1,10 +1,5 @@
 const CODE_LEN = 8;
 
-/** Masked code for non-hosts (e.g. ********) — same length as the real code. */
-export function obscuredRoomCode(code: string): string {
-  const n = Math.max(code.length, CODE_LEN);
-  return "*".repeat(n);
-}
 /** Uppercase letters and digits; excludes 0, O, 1, I, L for readability */
 const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 

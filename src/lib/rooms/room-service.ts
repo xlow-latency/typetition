@@ -38,6 +38,12 @@ function roomRef(code: string) {
   return doc(db, "rooms", normalizeRoomCode(code));
 }
 
+/** Whether the room document still exists (e.g. to tell kick vs room deleted). */
+export async function roomDocumentExists(code: string): Promise<boolean> {
+  const snap = await getDoc(roomRef(code));
+  return snap.exists();
+}
+
 function memberRef(code: string, uid: string) {
   return doc(db, "rooms", normalizeRoomCode(code), "members", uid);
 }
@@ -86,7 +92,8 @@ export async function createRoom(
   throw new Error("Could not create a room. Try again.");
 }
 
-export async function joinRoom(
+/** Join as lobby spectator (default for non-host). Host joins as member via createRoom. */
+export async function joinLobbyAsSpectator(
   code: string,
   userId: string,
   label: string,
@@ -100,9 +107,8 @@ export async function joinRoom(
     throw new Error(ERR_ROOM_NOT_OPEN_FOR_JOIN);
   }
   const expireAt = roomData.expireAt ?? expireAtFromNow();
-
   await setDoc(
-    memberRef(code, userId),
+    spectatorRef(code, userId),
     {
       label,
       joinedAt: serverTimestamp(),
@@ -112,7 +118,7 @@ export async function joinRoom(
   );
 }
 
-/** Join only if not already a member (e.g. opening a shared link). */
+/** Join only if not already in the room as member or lobby spectator. */
 export async function ensureInRoom(
   code: string,
   userId: string,
@@ -127,10 +133,117 @@ export async function ensureInRoom(
   if (m.exists()) {
     return;
   }
+  const s = await getDoc(spectatorRef(code, userId));
+  if (s.exists()) {
+    return;
+  }
   if (data.status !== "lobby") {
     throw new Error(ERR_ROOM_NOT_OPEN_FOR_JOIN);
   }
-  await joinRoom(code, userId, label);
+  await joinLobbyAsSpectator(code, userId, label);
+}
+
+/** Host moves a lobby spectator into the participant list. */
+export async function admitSpectator(
+  code: string,
+  hostId: string,
+  targetUid: string,
+): Promise<void> {
+  const c = normalizeRoomCode(code);
+  const rSnap = await getDoc(roomRef(c));
+  if (!rSnap.exists()) {
+    throw new Error("Room not found.");
+  }
+  const room = rSnap.data() as RoomDocument;
+  if (room.hostId !== hostId) {
+    throw new Error("Only the host can admit players.");
+  }
+  if (room.status !== "lobby") {
+    throw new Error("You can only admit players before the race starts.");
+  }
+  if (targetUid === hostId) {
+    throw new Error("The host is already a participant.");
+  }
+  const specSnap = await getDoc(spectatorRef(c, targetUid));
+  if (!specSnap.exists()) {
+    throw new Error("That user is not a spectator.");
+  }
+  const memSnap = await getDoc(memberRef(c, targetUid));
+  if (memSnap.exists()) {
+    return;
+  }
+  const spec = specSnap.data() as SpectatorDocument;
+  const expireAt = spec.expireAt ?? room.expireAt ?? expireAtFromNow();
+  const batch = writeBatch(db);
+  batch.delete(spectatorRef(c, targetUid));
+  batch.set(memberRef(c, targetUid), {
+    label: spec.label,
+    joinedAt: serverTimestamp(),
+    expireAt,
+  });
+  await batch.commit();
+}
+
+/** Host returns a participant to the spectator list (lobby only). */
+export async function demoteToSpectator(
+  code: string,
+  hostId: string,
+  targetUid: string,
+): Promise<void> {
+  const c = normalizeRoomCode(code);
+  const rSnap = await getDoc(roomRef(c));
+  if (!rSnap.exists()) {
+    throw new Error("Room not found.");
+  }
+  const room = rSnap.data() as RoomDocument;
+  if (room.hostId !== hostId) {
+    throw new Error("Only the host can change player roles.");
+  }
+  if (room.status !== "lobby") {
+    throw new Error("You can only change roles before the race starts.");
+  }
+  if (targetUid === hostId) {
+    throw new Error("The host can't be moved to spectators.");
+  }
+  const memSnap = await getDoc(memberRef(c, targetUid));
+  if (!memSnap.exists()) {
+    throw new Error("That user is not a participant.");
+  }
+  const specSnap = await getDoc(spectatorRef(c, targetUid));
+  if (specSnap.exists()) {
+    return;
+  }
+  const mem = memSnap.data() as MemberDocument;
+  const expireAt = mem.expireAt ?? room.expireAt ?? expireAtFromNow();
+  const batch = writeBatch(db);
+  batch.delete(memberRef(c, targetUid));
+  batch.set(spectatorRef(c, targetUid), {
+    label: mem.label,
+    joinedAt: serverTimestamp(),
+    expireAt,
+  });
+  await batch.commit();
+}
+
+/** Host removes a spectator from the room (lobby). */
+export async function removeLobbySpectator(
+  code: string,
+  hostId: string,
+  targetUid: string,
+): Promise<void> {
+  const c = normalizeRoomCode(code);
+  const rSnap = await getDoc(roomRef(c));
+  if (!rSnap.exists()) {
+    throw new Error("Room not found.");
+  }
+  const { hostId: roomHost } = rSnap.data() as { hostId: string };
+  if (roomHost !== hostId) {
+    throw new Error("Only the host can remove spectators.");
+  }
+  if (targetUid === hostId) {
+    throw new Error("The host is not listed as a spectator.");
+  }
+  await deleteDoc(spectatorRef(c, targetUid));
 }
 
 /** Remove self from the room. If you are the host, the whole room is deleted. */
@@ -143,7 +256,15 @@ export async function leaveRoom(code: string, userId: string): Promise<void> {
   const { hostId } = rSnap.data() as { hostId: string };
 
   if (hostId !== userId) {
-    await deleteDoc(memberRef(c, userId));
+    const m = await getDoc(memberRef(c, userId));
+    if (m.exists()) {
+      await deleteDoc(memberRef(c, userId));
+      return;
+    }
+    const s = await getDoc(spectatorRef(c, userId));
+    if (s.exists()) {
+      await deleteDoc(spectatorRef(c, userId));
+    }
     return;
   }
 
@@ -193,6 +314,22 @@ export function subscribeToOwnMembership(
     (snap) => onNext(snap.exists()),
     (e) => onError?.(e as Error),
   );
+}
+
+export async function memberDocExists(
+  code: string,
+  uid: string,
+): Promise<boolean> {
+  const snap = await getDoc(memberRef(code, uid));
+  return snap.exists();
+}
+
+export async function spectatorDocExists(
+  code: string,
+  uid: string,
+): Promise<boolean> {
+  const snap = await getDoc(spectatorRef(code, uid));
+  return snap.exists();
 }
 
 export function subscribeToRoom(

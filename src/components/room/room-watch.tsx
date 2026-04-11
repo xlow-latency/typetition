@@ -12,7 +12,6 @@ import {
   subscribeToSpectators,
   upsertSpectatorPresence,
 } from "@/lib/rooms/room-service";
-import { obscuredRoomCode } from "@/lib/rooms/code";
 import type {
   MemberDocument,
   RoomDocument,
@@ -142,11 +141,6 @@ export function RoomWatch({ routeCode }: { routeCode: string }) {
     };
   }, [user, showSpectatorBody, code]);
 
-  const watchCodeVisible = Boolean(
-    room &&
-      (room.status === "done" || isRaceTypingPhase(room, nowMs)),
-  );
-
   if (!code) {
     return (
       <p className="text-sm text-red-600 dark:text-red-400">Invalid room.</p>
@@ -225,11 +219,9 @@ export function RoomWatch({ routeCode }: { routeCode: string }) {
             </p>
             <p
               className="font-mono text-2xl font-semibold tracking-widest text-zinc-900 dark:text-zinc-50"
-              aria-label={
-                watchCodeVisible ? `Room code ${room.code}` : "Room code hidden until typing starts"
-              }
+              aria-label={`Room code ${room.code}`}
             >
-              {watchCodeVisible ? room.code : obscuredRoomCode(room.code)}
+              {room.code}
             </p>
           </div>
 

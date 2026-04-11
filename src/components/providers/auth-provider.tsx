@@ -15,6 +15,7 @@ import {
   signInAnonymously,
   signInWithPopup,
   signOut as firebaseSignOut,
+  updateProfile,
   type User,
 } from "firebase/auth";
 import { auth } from "@/lib/firebase";
@@ -23,7 +24,8 @@ type AuthContextValue = {
   user: User | null;
   loading: boolean;
   signInWithGoogle: () => Promise<void>;
-  signInAnonymously: () => Promise<void>;
+  /** Anonymous sign-in; sets Firebase `displayName` for room labels. */
+  signInAsGuest: (displayName: string) => Promise<void>;
   signOut: () => Promise<void>;
 };
 
@@ -46,8 +48,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await signInWithPopup(auth, provider);
   }, []);
 
-  const signInAnonymouslyFn = useCallback(async () => {
-    await signInAnonymously(auth);
+  const signInAsGuest = useCallback(async (displayName: string) => {
+    const trimmed = displayName.trim();
+    if (!trimmed) {
+      throw new Error("Enter a display name.");
+    }
+    const cred = await signInAnonymously(auth);
+    await updateProfile(cred.user, { displayName: trimmed });
   }, []);
 
   const signOut = useCallback(async () => {
@@ -59,10 +66,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       loading,
       signInWithGoogle,
-      signInAnonymously: signInAnonymouslyFn,
+      signInAsGuest,
       signOut,
     }),
-    [user, loading, signInWithGoogle, signInAnonymouslyFn, signOut],
+    [user, loading, signInWithGoogle, signInAsGuest, signOut],
   );
 
   return (

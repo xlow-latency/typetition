@@ -6,17 +6,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { userLabel } from "@/lib/profile-label";
 import {
+  admitSpectator,
+  demoteToSpectator,
   ensureInRoom,
   ERR_ROOM_NOT_OPEN_FOR_JOIN,
   finalizeRaceIfComplete,
   kickMember,
   leaveRoom,
+  memberDocExists,
+  removeLobbySpectator,
+  roomDocumentExists,
+  spectatorDocExists,
   startRace,
   subscribeToMembers,
   subscribeToSpectators,
   subscribeToOwnMembership,
   subscribeToRoom,
 } from "@/lib/rooms/room-service";
+import { subscribeToOwnSpectator } from "@/lib/rooms/subscribe-user-spectator";
 import type {
   MemberDocument,
   RoomDocument,
@@ -28,7 +35,6 @@ import {
   RoomResults,
   RoomTypingRace,
 } from "@/components/room/room-game";
-import { obscuredRoomCode } from "@/lib/rooms/code";
 import {
   getRaceStartMs,
   isBeforeRaceStart,
@@ -49,10 +55,12 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
   const [error, setError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [kickingUid, setKickingUid] = useState<string | null>(null);
+  const [hostActionUid, setHostActionUid] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const hadMemberDoc = useRef(false);
+  const hadMemberEver = useRef(false);
+  const hadSpectEver = useRef(false);
+  const intentionalLeaveRef = useRef(false);
 
   const roomLink = useMemo(() => {
     if (typeof window === "undefined") return "";
@@ -60,10 +68,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
   }, [code]);
 
   const spectators = useMemo(() => {
-    if (
-      !room ||
-      (room.status !== "racing" && room.status !== "done")
-    ) {
+    if (!room || room.status === "lobby") {
       return {};
     }
     return spectatorsSnapshot;
@@ -83,10 +88,12 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     if (!user) return;
     setLeaving(true);
     setError(null);
+    intentionalLeaveRef.current = true;
     try {
       await leaveRoom(code, user.uid);
       router.push("/");
     } catch (e) {
+      intentionalLeaveRef.current = false;
       setError(e instanceof Error ? e.message : "Could not leave the room.");
     } finally {
       setLeaving(false);
@@ -110,17 +117,67 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     }
   }, [user, room, code, members]);
 
-  const handleKick = useCallback(
+  const handleKickParticipant = useCallback(
     async (targetUid: string) => {
       if (!user || !room) return;
       setError(null);
-      setKickingUid(targetUid);
+      setHostActionUid(targetUid);
       try {
         await kickMember(code, user.uid, targetUid);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not remove player.");
       } finally {
-        setKickingUid(null);
+        setHostActionUid(null);
+      }
+    },
+    [user, room, code],
+  );
+
+  const handleDemote = useCallback(
+    async (targetUid: string) => {
+      if (!user || !room) return;
+      setError(null);
+      setHostActionUid(targetUid);
+      try {
+        await demoteToSpectator(code, user.uid, targetUid);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not move to spectators.");
+      } finally {
+        setHostActionUid(null);
+      }
+    },
+    [user, room, code],
+  );
+
+  const handleAdmit = useCallback(
+    async (targetUid: string) => {
+      if (!user || !room) return;
+      setError(null);
+      setHostActionUid(targetUid);
+      try {
+        await admitSpectator(code, user.uid, targetUid);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not admit player.");
+      } finally {
+        setHostActionUid(null);
+      }
+    },
+    [user, room, code],
+  );
+
+  const handleRemoveSpectator = useCallback(
+    async (targetUid: string) => {
+      if (!user || !room) return;
+      setError(null);
+      setHostActionUid(targetUid);
+      try {
+        await removeLobbySpectator(code, user.uid, targetUid);
+      } catch (e) {
+        setError(
+          e instanceof Error ? e.message : "Could not remove spectator.",
+        );
+      } finally {
+        setHostActionUid(null);
       }
     },
     [user, room, code],
@@ -145,9 +202,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
   }, [code]);
 
   useEffect(() => {
-    if (!code || (roomStatus !== "racing" && roomStatus !== "done")) {
-      return;
-    }
+    if (!code) return;
     const unsub = subscribeToSpectators(
       code,
       (s) => setSpectatorsSnapshot(s),
@@ -156,30 +211,79 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     return () => {
       unsub();
     };
-  }, [code, roomStatus]);
+  }, [code]);
 
-  /** If our member doc is removed (kicked or room ended), leave the lobby UI. */
+  /**
+   * If our member or spectator doc is removed, leave the room UI — unless we
+   * left on purpose, were admitted (spectator→member), or demoted (member→spectator).
+   */
   useEffect(() => {
     if (!user || !code) return;
-    hadMemberDoc.current = false;
-    const unsub = subscribeToOwnMembership(
+    hadMemberEver.current = false;
+    hadSpectEver.current = false;
+    const unsubM = subscribeToOwnMembership(
       code,
       user.uid,
       (exists) => {
         if (exists) {
-          hadMemberDoc.current = true;
+          hadMemberEver.current = true;
           return;
         }
-        if (hadMemberDoc.current) {
+        if (!hadMemberEver.current) return;
+        if (intentionalLeaveRef.current) {
+          intentionalLeaveRef.current = false;
           router.replace("/");
+          return;
         }
+        void (async () => {
+          if (await spectatorDocExists(code, user.uid)) {
+            return;
+          }
+          const roomStillThere = await roomDocumentExists(code);
+          router.replace(roomStillThere ? "/?kicked=1" : "/");
+        })();
+      },
+      (e) => setError(e.message),
+    );
+    const unsubS = subscribeToOwnSpectator(
+      code,
+      user.uid,
+      (exists) => {
+        if (exists) {
+          hadSpectEver.current = true;
+          return;
+        }
+        if (!hadSpectEver.current) return;
+        if (intentionalLeaveRef.current) {
+          intentionalLeaveRef.current = false;
+          router.replace("/");
+          return;
+        }
+        void (async () => {
+          if (await memberDocExists(code, user.uid)) {
+            return;
+          }
+          const roomStillThere = await roomDocumentExists(code);
+          router.replace(roomStillThere ? "/?kicked=1" : "/");
+        })();
       },
       (e) => setError(e.message),
     );
     return () => {
-      unsub();
+      unsubM();
+      unsubS();
     };
   }, [user, code, router]);
+
+  /** Non-participants follow the race on the watch page once it starts. */
+  useEffect(() => {
+    if (!user || !room) return;
+    if (room.status === "lobby") return;
+    if (members[user.uid]) return;
+    if (spectatorsSnapshot[user.uid]) {
+      router.replace(`/room/${code}/watch`);
+    }
+  }, [user, room, members, spectatorsSnapshot, code, router]);
 
   useEffect(() => {
     if (authLoading || !user || !code) return;
@@ -219,14 +323,25 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
       (a.joinedAt?.toMillis?.() ?? 0) - (b.joinedAt?.toMillis?.() ?? 0),
   );
 
+  const spectatorLobbyEntries = Object.entries(spectatorsSnapshot).sort(
+    ([, a], [, b]) =>
+      (a.joinedAt?.toMillis?.() ?? 0) - (b.joinedAt?.toMillis?.() ?? 0),
+  );
+
   const isHost = Boolean(
     user && room && user.uid === room.hostId,
   );
 
   const isParticipant = Boolean(user && members[user.uid]);
-
-  const roomCodeRevealed =
-    Boolean(room && (isHost || room.status !== "lobby"));
+  const isLobbySpectator = Boolean(
+    room?.status === "lobby" && user && spectatorsSnapshot[user.uid],
+  );
+  const isInRoom = Boolean(
+    user &&
+      room &&
+      (members[user.uid] ||
+        (room.status === "lobby" && spectatorsSnapshot[user.uid])),
+  );
 
   /** Smooth countdown / phase transitions while a race is in progress. */
   useEffect(() => {
@@ -275,8 +390,8 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
         </h1>
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
           {isHost
-            ? "Invite players with the link or code (only you can copy them before the race starts). Start when everyone’s ready."
-            : "The host admits people by sharing the invite. The room code stays hidden here until the race starts."}
+            ? "Share the link or code so people can join as spectators; admit them when they should race. Start when at least two participants are ready."
+            : "You join as a spectator until the host admits you. The code matches the room in your URL if you need it."}
         </p>
       </div>
 
@@ -317,7 +432,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
         </p>
       ) : null}
 
-      {room && user && (isParticipant || room.status === "lobby") ? (
+      {room && user && isInRoom ? (
         <div className="w-full min-w-0 space-y-4 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           <div>
             <p className="text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
@@ -325,9 +440,9 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
             </p>
             <p
               className="font-mono text-2xl font-semibold tracking-widest text-zinc-900 dark:text-zinc-50"
-              aria-label={roomCodeRevealed ? `Room code ${room.code}` : "Room code hidden until race starts"}
+              aria-label={`Room code ${room.code}`}
             >
-              {roomCodeRevealed ? room.code : obscuredRoomCode(room.code)}
+              {room.code}
             </p>
           </div>
 
@@ -338,8 +453,8 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
                   Invite &amp; admit
                 </p>
                 <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  Only you can copy the room link — share them so others can join
-                  the room before the race starts.
+                  Only you can copy the room link — others join as spectators until
+                  you admit them to race.
                 </p>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row">
@@ -389,14 +504,20 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
               </div>
               {memberEntries.length < 2 ? (
                 <p className="text-sm text-zinc-600 dark:text-zinc-400">
-                  Waiting for at least one more player — you need two people to
-                  start.
+                  Waiting for at least one more admitted participant — you need
+                  two people in the racer list to start.
                 </p>
               ) : null}
             </div>
           ) : null}
 
-          {room.status === "lobby" && !isHost ? (
+          {room.status === "lobby" && !isHost && isLobbySpectator ? (
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              You’re in the room as a spectator. Wait for the host to admit you
+              to race, or watch the race.
+            </p>
+          ) : null}
+          {room.status === "lobby" && !isHost && isParticipant && !isLobbySpectator ? (
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
               Waiting for the host to start the race…
             </p>
@@ -426,7 +547,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
 
           <div>
             <p className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-              People ({memberEntries.length})
+              Racers ({memberEntries.length})
             </p>
             <ul className="space-y-2">
               {memberEntries.map(([uid, m]) => {
@@ -446,7 +567,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
                     key={uid}
                     className="rounded-lg border border-zinc-100 px-3 py-2 text-sm dark:border-zinc-800"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="min-w-0 flex-1 text-zinc-900 dark:text-zinc-100">
                         {m.label}
                         {uid === room.hostId ? (
@@ -462,14 +583,28 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
                         ) : null}
                       </span>
                       {isHost && uid !== room.hostId ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleKick(uid)}
-                          disabled={Boolean(kickingUid) || joining || leaving}
-                          className="shrink-0 rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                        >
-                          {kickingUid === uid ? "…" : "Kick"}
-                        </button>
+                        <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                          {room.status === "lobby" ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleDemote(uid)}
+                              disabled={
+                                Boolean(hostActionUid) || joining || leaving
+                              }
+                              className="rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                            >
+                              {hostActionUid === uid ? "…" : "To spectator"}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => void handleKickParticipant(uid)}
+                            disabled={Boolean(hostActionUid) || joining || leaving}
+                            className="rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                          >
+                            {hostActionUid === uid ? "…" : "Kick"}
+                          </button>
+                        </div>
                       ) : null}
                     </div>
                     {showProgress ? (
@@ -485,6 +620,58 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
               })}
             </ul>
           </div>
+
+          {room.status === "lobby" ? (
+            <div>
+              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                Spectators ({spectatorLobbyEntries.length})
+              </p>
+              {spectatorLobbyEntries.length === 0 ? (
+                <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                  No one is waiting as a spectator.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {spectatorLobbyEntries.map(([uid, s]) => (
+                    <li
+                      key={uid}
+                      className="rounded-lg border border-zinc-100 px-3 py-2 text-sm dark:border-zinc-800"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="min-w-0 flex-1 text-zinc-900 dark:text-zinc-100">
+                          {s.label}
+                        </span>
+                        {isHost ? (
+                          <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleAdmit(uid)}
+                              disabled={
+                                Boolean(hostActionUid) || joining || leaving
+                              }
+                              className="rounded-full bg-zinc-900 px-3 py-1 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                            >
+                              {hostActionUid === uid ? "…" : "Admit"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveSpectator(uid)}
+                              disabled={
+                                Boolean(hostActionUid) || joining || leaving
+                              }
+                              className="rounded-full border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                            >
+                              {hostActionUid === uid ? "…" : "Remove"}
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
 
           {room.status === "racing" || room.status === "done" ? (
             <SpectatorListReadOnly spectators={spectators} />

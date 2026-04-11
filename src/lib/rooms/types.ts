@@ -27,7 +27,10 @@ export type RoomDocument = {
   resultsSnapshot?: RaceResultRow[];
 };
 
-/** Watch-only presence under `rooms/{code}/spectators/{uid}` (not a race participant). */
+/**
+ * Lobby + live-race presence under `rooms/{code}/spectators/{uid}`.
+ * Not a race participant until the host admits (member doc).
+ */
 export type SpectatorDocument = {
   label: string;
   joinedAt: Timestamp;

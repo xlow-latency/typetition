@@ -4,6 +4,7 @@ import {
   signInAnonymously,
   signInWithPopup,
   signOut,
+  updateProfile,
 } from "firebase/auth";
 import { AuthProvider, useAuth } from "./auth-provider";
 
@@ -22,17 +23,21 @@ jest.mock("firebase/auth", () => ({
     },
   ),
   signInWithPopup: jest.fn(() => Promise.resolve()),
-  signInAnonymously: jest.fn(() => Promise.resolve()),
+  signInAnonymously: jest.fn(() =>
+    Promise.resolve({ user: { uid: "anon", displayName: null } }),
+  ),
+  updateProfile: jest.fn(() => Promise.resolve()),
   signOut: jest.fn(() => Promise.resolve()),
 }));
 
 const mockOnAuthStateChanged = onAuthStateChanged as jest.Mock;
 const mockSignInWithPopup = signInWithPopup as jest.Mock;
 const mockSignInAnonymously = signInAnonymously as jest.Mock;
+const mockUpdateProfile = updateProfile as jest.Mock;
 const mockSignOut = signOut as jest.Mock;
 
 function Harness() {
-  const { user, loading, signInWithGoogle, signInAnonymously: anon, signOut: out } =
+  const { user, loading, signInWithGoogle, signInAsGuest, signOut: out } =
     useAuth();
 
   if (loading) {
@@ -45,8 +50,11 @@ function Harness() {
       <button type="button" onClick={() => void signInWithGoogle()}>
         google
       </button>
-      <button type="button" onClick={() => void anon()}>
-        anon
+      <button
+        type="button"
+        onClick={() => void signInAsGuest("GuestPlayer")}
+      >
+        guest
       </button>
       <button type="button" onClick={() => void out()}>
         out
@@ -97,9 +105,13 @@ describe("AuthProvider", () => {
       expect(mockSignInWithPopup).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "anon" }));
+    fireEvent.click(screen.getByRole("button", { name: "guest" }));
     await waitFor(() => {
       expect(mockSignInAnonymously).toHaveBeenCalledTimes(1);
+      expect(mockUpdateProfile).toHaveBeenCalledWith(
+        expect.objectContaining({ uid: "anon" }),
+        { displayName: "GuestPlayer" },
+      );
     });
 
     fireEvent.click(screen.getByRole("button", { name: "out" }));

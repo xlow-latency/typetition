@@ -24,11 +24,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="flex min-h-full flex-col">
+    <html lang="en" suppressHydrationWarning>
+      {/* next-themes toggles `dark` on <html>; keep className off this node so React does not overwrite it */}
+      <body
+        className={`${geistSans.variable} ${geistMono.variable} flex min-h-full flex-col antialiased`}
+      >
         <Providers>{children}</Providers>
       </body>
     </html>
