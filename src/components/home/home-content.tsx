@@ -10,7 +10,14 @@ import { createRoom } from "@/lib/rooms/room-service";
 export function HomeContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, loading, signInWithGoogle, signInAsGuest, signOut } = useAuth();
+  const {
+    user,
+    loading,
+    pendingGuestName,
+    signInWithGoogle,
+    signInAsGuest,
+    signOut,
+  } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [joinInput, setJoinInput] = useState("");
@@ -33,8 +40,8 @@ export function HomeContent() {
 
   const headlinePhrases = useMemo(
     () => [
-      "Real-time typing competitions",
-      "Race friends in the browser",
+      "Real-time typing competition",
+      "Race with your friends",
       "Host live typing battles",
     ],
     [],
@@ -156,7 +163,7 @@ export function HomeContent() {
           </p>
         ) : null}
 
-        <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="mx-auto w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
           {loading ? (
             <p className="text-sm text-zinc-500 dark:text-zinc-400">
               Checking session…
@@ -166,7 +173,7 @@ export function HomeContent() {
               <p className="text-center text-sm text-zinc-600 dark:text-zinc-400">
                 Signed in as{" "}
                 <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                  {userLabel(user)}
+                  {pendingGuestName ?? userLabel(user)}
                 </span>
               </p>
 

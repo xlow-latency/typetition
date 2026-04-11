@@ -4,10 +4,9 @@ import { HomeContent } from "./home-content";
 
 const mockUseAuth = jest.fn();
 const mockReplace = jest.fn();
-const mockSearchParamsGet = jest.fn((key: string) => {
-  void key;
-  return null;
-});
+const mockSearchParamsGet: jest.MockedFunction<
+  (key: string) => string | null
+> = jest.fn().mockReturnValue(null);
 
 jest.mock("next/navigation", () => ({
   useRouter: () => ({
@@ -46,6 +45,7 @@ function authState(overrides: Record<string, unknown> = {}) {
   return {
     user: null,
     loading: false,
+    pendingGuestName: null,
     signInWithGoogle: jest.fn().mockResolvedValue(undefined),
     signInAsGuest: jest.fn().mockResolvedValue(undefined),
     signOut: jest.fn().mockResolvedValue(undefined),

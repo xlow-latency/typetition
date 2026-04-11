@@ -23,6 +23,8 @@ import { auth } from "@/lib/firebase";
 type AuthContextValue = {
   user: User | null;
   loading: boolean;
+  /** Temporary label used while an anonymous profile update propagates. */
+  pendingGuestName: string | null;
   signInWithGoogle: () => Promise<void>;
   /** Anonymous sign-in; sets Firebase `displayName` for room labels. */
   signInAsGuest: (displayName: string) => Promise<void>;
@@ -34,10 +36,14 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [pendingGuestName, setPendingGuestName] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (next) => {
       setUser(next);
+      if (next?.displayName) {
+        setPendingGuestName(null);
+      }
       setLoading(false);
     });
     return () => unsub();
@@ -53,8 +59,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!trimmed) {
       throw new Error("Enter a display name.");
     }
+    setPendingGuestName(trimmed);
     const cred = await signInAnonymously(auth);
     await updateProfile(cred.user, { displayName: trimmed });
+    const current = auth.currentUser;
+    if (current?.uid === cred.user.uid && current.displayName !== trimmed) {
+      await current.reload();
+    }
+    setPendingGuestName(null);
   }, []);
 
   const signOut = useCallback(async () => {
@@ -65,11 +77,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       loading,
+      pendingGuestName,
       signInWithGoogle,
       signInAsGuest,
       signOut,
     }),
-    [user, loading, signInWithGoogle, signInAsGuest, signOut],
+    [user, loading, pendingGuestName, signInWithGoogle, signInAsGuest, signOut],
   );
 
   return (
