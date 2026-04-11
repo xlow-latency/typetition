@@ -1,15 +1,49 @@
 import type { Timestamp } from "firebase/firestore";
 
-export type RoomStatus = "lobby" | "countdown" | "active" | "done";
+export type RoomStatus = "lobby" | "racing" | "done";
+
+/** Frozen at race end so results stay visible after members leave. */
+export type RaceResultRow = {
+  uid: string;
+  label: string;
+  wpm: number;
+  accuracy: number;
+  rank: number;
+};
 
 export type RoomDocument = {
   code: string;
   hostId: string;
   status: RoomStatus;
   createdAt: Timestamp;
+  /** Firestore TTL field — delete document after this time (typically ~5 days after create). */
+  expireAt: Timestamp;
+  /** Set when the host starts the race. */
+  passageText?: string;
+  countdownStartedAt?: Timestamp;
+  countdownDurationMs?: number;
+  endedAt?: Timestamp;
+  /** Written when status becomes `done`; used for leaderboard after member docs are removed. */
+  resultsSnapshot?: RaceResultRow[];
+};
+
+/** Watch-only presence under `rooms/{code}/spectators/{uid}` (not a race participant). */
+export type SpectatorDocument = {
+  label: string;
+  joinedAt: Timestamp;
+  expireAt: Timestamp;
 };
 
 export type MemberDocument = {
   label: string;
   joinedAt: Timestamp;
+  /** Same retention as the room; TTL on `members` cleans up if the room doc is already gone. */
+  expireAt: Timestamp;
+  /** Correct prefix length into `passageText` (0 .. length). */
+  typedIndex?: number;
+  /** Wrong keypresses while racing (does not advance index). */
+  errorCount?: number;
+  finishedAt?: Timestamp;
+  wpm?: number;
+  accuracy?: number;
 };

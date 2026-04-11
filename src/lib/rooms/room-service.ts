@@ -8,14 +8,27 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  updateDoc,
   writeBatch,
   type Unsubscribe,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { generateRoomCode } from "@/lib/rooms/code";
-import type { MemberDocument, RoomDocument } from "@/lib/rooms/types";
+import type {
+  MemberDocument,
+  RoomDocument,
+  SpectatorDocument,
+} from "@/lib/rooms/types";
+import { expireAtFromNow } from "@/lib/ttl";
+import { DEFAULT_COUNTDOWN_MS } from "@/lib/typing/race-time";
+import { pickRandomPassage } from "@/lib/typing/passages";
+import { computeRaceResultRows } from "@/lib/rooms/race-results";
 
 const MAX_CREATE_ATTEMPTS = 12;
+
+/** Thrown when the room is racing or finished and the user is not already a member. */
+export const ERR_ROOM_NOT_OPEN_FOR_JOIN =
+  "This race already started. You can't join this room anymore." as const;
 
 function normalizeRoomCode(code: string) {
   return code.trim().toUpperCase();
@@ -27,6 +40,10 @@ function roomRef(code: string) {
 
 function memberRef(code: string, uid: string) {
   return doc(db, "rooms", normalizeRoomCode(code), "members", uid);
+}
+
+function spectatorRef(code: string, uid: string) {
+  return doc(db, "rooms", normalizeRoomCode(code), "spectators", uid);
 }
 
 export async function createRoom(
@@ -44,15 +61,18 @@ export async function createRoom(
         if (snap.exists()) {
           throw new Error("collision");
         }
+        const expireAt = expireAtFromNow();
         tx.set(r, {
           code,
           hostId,
           status: "lobby",
           createdAt: serverTimestamp(),
+          expireAt,
         });
         tx.set(hostMember, {
           label: hostLabel,
           joinedAt: serverTimestamp(),
+          expireAt,
         });
       });
       return { code };
@@ -75,11 +95,18 @@ export async function joinRoom(
   if (!r.exists()) {
     throw new Error("Room not found. Check the code or link.");
   }
+  const roomData = r.data() as RoomDocument;
+  if (roomData.status !== "lobby") {
+    throw new Error(ERR_ROOM_NOT_OPEN_FOR_JOIN);
+  }
+  const expireAt = roomData.expireAt ?? expireAtFromNow();
+
   await setDoc(
     memberRef(code, userId),
     {
       label,
       joinedAt: serverTimestamp(),
+      expireAt,
     },
     { merge: true },
   );
@@ -95,9 +122,13 @@ export async function ensureInRoom(
   if (!r.exists()) {
     throw new Error("Room not found. Check the code or link.");
   }
+  const data = r.data() as RoomDocument;
   const m = await getDoc(memberRef(code, userId));
   if (m.exists()) {
     return;
+  }
+  if (data.status !== "lobby") {
+    throw new Error(ERR_ROOM_NOT_OPEN_FOR_JOIN);
   }
   await joinRoom(code, userId, label);
 }
@@ -117,8 +148,12 @@ export async function leaveRoom(code: string, userId: string): Promise<void> {
   }
 
   const membersSnap = await getDocs(collection(db, "rooms", c, "members"));
+  const spectatorsSnap = await getDocs(collection(db, "rooms", c, "spectators"));
   const batch = writeBatch(db);
   membersSnap.forEach((d) => {
+    batch.delete(d.ref);
+  });
+  spectatorsSnap.forEach((d) => {
     batch.delete(d.ref);
   });
   batch.delete(roomRef(c));
@@ -195,4 +230,136 @@ export function subscribeToMembers(
     },
     (e) => onError?.(e as Error),
   );
+}
+
+export function subscribeToSpectators(
+  code: string,
+  onNext: (spectators: Record<string, SpectatorDocument>) => void,
+  onError?: (e: Error) => void,
+): Unsubscribe {
+  const col = collection(db, "rooms", normalizeRoomCode(code), "spectators");
+  return onSnapshot(
+    col,
+    (snap) => {
+      const out: Record<string, SpectatorDocument> = {};
+      snap.forEach((d) => {
+        out[d.id] = d.data() as SpectatorDocument;
+      });
+      onNext(out);
+    },
+    (e) => onError?.(e as Error),
+  );
+}
+
+/** Watch page: record presence while the match is live or finished (not for race participants). */
+export async function upsertSpectatorPresence(
+  code: string,
+  userId: string,
+  label: string,
+): Promise<void> {
+  const r = await getDoc(roomRef(code));
+  if (!r.exists()) {
+    return;
+  }
+  const data = r.data() as RoomDocument;
+  if (data.status !== "racing" && data.status !== "done") {
+    return;
+  }
+  const m = await getDoc(memberRef(code, userId));
+  if (m.exists()) {
+    return;
+  }
+  const expireAt = data.expireAt ?? expireAtFromNow();
+  await setDoc(
+    spectatorRef(code, userId),
+    {
+      label,
+      joinedAt: serverTimestamp(),
+      expireAt,
+    },
+    { merge: true },
+  );
+}
+
+export async function removeSpectatorPresence(
+  code: string,
+  userId: string,
+): Promise<void> {
+  try {
+    await deleteDoc(spectatorRef(code, userId));
+  } catch {
+    // Room may already be deleted by the host.
+  }
+}
+
+export async function startRace(code: string, hostId: string): Promise<void> {
+  const r = roomRef(code);
+  const snap = await getDoc(r);
+  if (!snap.exists()) {
+    throw new Error("Room not found.");
+  }
+  const data = snap.data() as RoomDocument;
+  if (data.hostId !== hostId) {
+    throw new Error("Only the host can start the race.");
+  }
+  if (data.status !== "lobby") {
+    throw new Error("A race already started or finished.");
+  }
+  const membersSnap = await getDocs(collection(db, "rooms", normalizeRoomCode(code), "members"));
+  if (membersSnap.size < 2) {
+    throw new Error("At least two people are required to start a race.");
+  }
+  await updateDoc(r, {
+    status: "racing",
+    passageText: pickRandomPassage(),
+    countdownStartedAt: serverTimestamp(),
+    countdownDurationMs: DEFAULT_COUNTDOWN_MS,
+  });
+}
+
+export type MemberRacePatch = Partial<
+  Pick<
+    MemberDocument,
+    "typedIndex" | "errorCount" | "finishedAt" | "wpm" | "accuracy"
+  >
+>;
+
+export async function updateMemberRaceProgress(
+  c: string,
+  uid: string,
+  patch: MemberRacePatch,
+): Promise<void> {
+  await updateDoc(memberRef(c, uid), patch);
+}
+
+/** Host-only: mark room done when every member has finished. */
+export async function finalizeRaceIfComplete(
+  c: string,
+  hostId: string,
+  members: Record<string, MemberDocument>,
+): Promise<void> {
+  const uids = Object.keys(members);
+  if (uids.length === 0) {
+    return;
+  }
+  const allFinished = uids.every((uid) => members[uid]?.finishedAt);
+  if (!allFinished) {
+    return;
+  }
+  const r = roomRef(c);
+  const snap = await getDoc(r);
+  if (!snap.exists()) {
+    return;
+  }
+  const data = snap.data() as RoomDocument;
+  if (data.hostId !== hostId || data.status !== "racing") {
+    return;
+  }
+  const passageLen = data.passageText?.length ?? 0;
+  const resultsSnapshot = computeRaceResultRows(passageLen, members);
+  await updateDoc(r, {
+    status: "done",
+    endedAt: serverTimestamp(),
+    resultsSnapshot,
+  });
 }
