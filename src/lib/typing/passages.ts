@@ -73,7 +73,7 @@ export const TYPING_PASSAGES: string[] = [
   "Practice daily, even for five focused minutes.",
   "Swap hands for a few minutes to rest dominant muscles.",
   "Visualize clean lines before each sprint.",
-  "Smile—it relaxes facial tension and softens focus.",
+  "Smile-it relaxes facial tension and softens focus.",
   "Slow is smooth; smooth is fast.",
   "Trust your preparation when the countdown starts.",
   "Avoid last-second layout changes before big races.",

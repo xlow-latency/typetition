@@ -10,7 +10,7 @@ export function getRaceStartMs(room: RoomDocument): number | null {
   return room.countdownStartedAt.toMillis() + room.countdownDurationMs;
 }
 
-/** True while the countdown should run. False if schedule isn’t loaded yet (avoid flashing “0”). */
+/** True while the countdown should run. False if schedule isn't loaded yet (avoid flashing “0”). */
 export function isBeforeRaceStart(room: RoomDocument, nowMs: number): boolean {
   const start = getRaceStartMs(room);
   if (start == null) return false;

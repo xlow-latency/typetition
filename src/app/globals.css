@@ -25,6 +25,16 @@ body {
   font-family: var(--font-sans), system-ui, sans-serif;
 }
 
+/* Hand cursor on interactive buttons (browser default is often the arrow). */
+@layer base {
+  button:enabled,
+  input[type="button"]:enabled,
+  input[type="submit"]:enabled,
+  input[type="reset"]:enabled {
+    cursor: pointer;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   body {
     transition: background-color 200ms ease, color 200ms ease;

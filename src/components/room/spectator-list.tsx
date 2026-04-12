@@ -29,7 +29,7 @@ export function SpectatorListReadOnly({ spectators, currentUid }: Props) {
         Spectators ({entries.length})
       </p>
       <p className="text-xs text-zinc-500 dark:text-zinc-400">
-        Watching via the watch link — not racing in this room.
+        Watching via the watch link - not racing in this room.
       </p>
       <ul className="space-y-2">
         {entries.map(([uid, s]) => (

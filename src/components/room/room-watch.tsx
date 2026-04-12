@@ -28,6 +28,7 @@ import {
   isBeforeRaceStart,
   isRaceTypingPhase,
 } from "@/lib/typing/race-time";
+import { isTypingBotUid } from "@/lib/typing/bot-ids";
 
 export function RoomWatch({ routeCode }: { routeCode: string }) {
   const code = useMemo(() => routeCode.trim().toUpperCase(), [routeCode]);
@@ -273,6 +274,11 @@ export function RoomWatch({ routeCode }: { routeCode: string }) {
                         {uid === room.hostId ? (
                           <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">
                             (host)
+                          </span>
+                        ) : null}
+                        {isTypingBotUid(uid) ? (
+                          <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">
+                            (bot)
                           </span>
                         ) : null}
                         {m.finishedAt ? (

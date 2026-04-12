@@ -1,7 +1,7 @@
 import { computeAccuracy } from "@/lib/typing/metrics";
 import type { MemberDocument, RaceResultRow } from "@/lib/rooms/types";
 
-/** Leaderboard rows — same ordering as the results UI (WPM, accuracy, label). */
+/** Leaderboard rows - same ordering as the results UI (WPM, accuracy, label). */
 export function computeRaceResultRows(
   passageLen: number,
   members: Record<string, MemberDocument>,
