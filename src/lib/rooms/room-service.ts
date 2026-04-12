@@ -16,6 +16,7 @@ import { db } from "@/lib/firebase";
 import { generateRoomCode } from "@/lib/rooms/code";
 import type {
   MemberDocument,
+  PerformanceSample,
   RoomDocument,
   SpectatorDocument,
 } from "@/lib/rooms/types";
@@ -23,8 +24,18 @@ import { expireAtFromNow } from "@/lib/ttl";
 import { DEFAULT_COUNTDOWN_MS } from "@/lib/typing/race-time";
 import { pickRandomPassage } from "@/lib/typing/passages";
 import { computeRaceResultRows } from "@/lib/rooms/race-results";
+import {
+  clampBotTargetAccuracy,
+  clampBotTargetWpm,
+} from "@/lib/typing/bot-config";
+import {
+  generateTypingBotUid,
+  isTypingBotUid,
+} from "@/lib/typing/bot-ids";
 
 const MAX_CREATE_ATTEMPTS = 12;
+
+export const MAX_TYPING_BOTS = 8;
 
 /** Thrown when the room is racing or finished and the user is not already a member. */
 export const ERR_ROOM_NOT_OPEN_FOR_JOIN =
@@ -143,6 +154,67 @@ export async function ensureInRoom(
   await joinLobbyAsSpectator(code, userId, label);
 }
 
+export type AddTypingBotOptions =
+  | { preset: "random"; label?: string }
+  | {
+      preset: "custom";
+      label?: string;
+      targetWpm: number;
+      targetAccuracy: number;
+    };
+
+/** Host adds a synthetic typing bot as a race participant (lobby only). */
+export async function addTypingBot(
+  code: string,
+  hostId: string,
+  options: AddTypingBotOptions = { preset: "random" },
+): Promise<void> {
+  const c = normalizeRoomCode(code);
+  const rSnap = await getDoc(roomRef(c));
+  if (!rSnap.exists()) {
+    throw new Error("Room not found.");
+  }
+  const room = rSnap.data() as RoomDocument;
+  if (room.hostId !== hostId) {
+    throw new Error("Only the host can add bots.");
+  }
+  if (room.status !== "lobby") {
+    throw new Error("You can only add bots before the race starts.");
+  }
+  const membersSnap = await getDocs(collection(db, "rooms", c, "members"));
+  let botCount = 0;
+  membersSnap.forEach((d) => {
+    if (isTypingBotUid(d.id)) botCount += 1;
+  });
+  if (botCount >= MAX_TYPING_BOTS) {
+    throw new Error(`You can add at most ${MAX_TYPING_BOTS} bots.`);
+  }
+  const trimmed = options.label?.trim();
+  const defaultLabel = `Bot ${botCount + 1}`;
+  const expireAt = room.expireAt ?? expireAtFromNow();
+  const label =
+    trimmed && trimmed.length > 0 ? trimmed.slice(0, 48) : defaultLabel;
+
+  const base = {
+    label,
+    joinedAt: serverTimestamp(),
+    expireAt,
+  };
+
+  if (options.preset === "custom") {
+    const botTargetWpm = clampBotTargetWpm(options.targetWpm);
+    const botTargetAccuracy = clampBotTargetAccuracy(options.targetAccuracy);
+    await setDoc(memberRef(c, generateTypingBotUid()), {
+      ...base,
+      botTargetWpm,
+      botTargetAccuracy,
+    });
+    return;
+  }
+
+  await setDoc(memberRef(c, generateTypingBotUid()), base);
+}
+
 /** Host moves a lobby spectator into the participant list. */
 export async function admitSpectator(
   code: string,
@@ -204,6 +276,9 @@ export async function demoteToSpectator(
   }
   if (targetUid === hostId) {
     throw new Error("The host can't be moved to spectators.");
+  }
+  if (isTypingBotUid(targetUid)) {
+    throw new Error("Bots can't be moved to spectators. Remove the bot instead.");
   }
   const memSnap = await getDoc(memberRef(c, targetUid));
   if (!memSnap.exists()) {
@@ -457,7 +532,12 @@ export async function startRace(code: string, hostId: string): Promise<void> {
 export type MemberRacePatch = Partial<
   Pick<
     MemberDocument,
-    "typedIndex" | "errorCount" | "finishedAt" | "wpm" | "accuracy"
+    | "typedIndex"
+    | "errorCount"
+    | "finishedAt"
+    | "wpm"
+    | "accuracy"
+    | "performanceSamples"
   >
 >;
 
@@ -494,9 +574,18 @@ export async function finalizeRaceIfComplete(
   }
   const passageLen = data.passageText?.length ?? 0;
   const resultsSnapshot = computeRaceResultRows(passageLen, members);
+  const performanceSeriesByUid: Record<string, PerformanceSample[]> = {};
+  for (const uid of uids) {
+    const series = members[uid]?.performanceSamples;
+    if (series?.length) {
+      performanceSeriesByUid[uid] = series;
+    }
+  }
+  const hasSeries = Object.keys(performanceSeriesByUid).length > 0;
   await updateDoc(r, {
     status: "done",
     endedAt: serverTimestamp(),
     resultsSnapshot,
+    ...(hasSeries ? { performanceSeriesByUid } : {}),
   });
 }

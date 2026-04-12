@@ -2,20 +2,29 @@
 
 import { Timestamp } from "firebase/firestore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RacePerformanceChart } from "@/components/room/race-performance-chart";
 import type {
   MemberDocument,
+  PerformanceSample,
   RaceResultRow,
   RoomDocument,
 } from "@/lib/rooms/types";
 import { computeRaceResultRows } from "@/lib/rooms/race-results";
+import {
+  appendPerformanceSample,
+  buildPerformanceSample,
+  getPerformanceSeriesMap,
+} from "@/lib/typing/performance-samples";
 import { computeAccuracy, computeWpm } from "@/lib/typing/metrics";
 import { getRaceStartMs, isRaceTypingPhase } from "@/lib/typing/race-time";
 import {
   updateMemberRaceProgress,
   type MemberRacePatch,
 } from "@/lib/rooms/room-service";
+import { isTypingBotUid } from "@/lib/typing/bot-ids";
 
 const PROGRESS_FLUSH_MS = 200;
+const PERFORMANCE_SAMPLE_MS = 500;
 
 type RoomGameProps = {
   code: string;
@@ -71,7 +80,7 @@ export function SpectatorPassage({ room }: { room: RoomDocument }) {
         ))}
       </div>
       <p className="text-xs text-zinc-500 dark:text-zinc-400">
-        Live progress below — you&apos;re not in this race.
+        Live progress below - you&apos;re not in this race.
       </p>
     </div>
   );
@@ -99,6 +108,11 @@ export function RoomTypingRace({
   const inputRef = useRef<HTMLInputElement>(null);
   const localErrorsRef = useRef(0);
   const localIndexRef = useRef(0);
+  const performanceSamplesRef = useRef<PerformanceSample[]>([]);
+  const onErrorRef = useRef(onError);
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
 
   useEffect(() => {
     localErrorsRef.current = localErrors;
@@ -118,9 +132,11 @@ export function RoomTypingRace({
     pendingPatch.current = null;
     if (!patch) return;
     void updateMemberRaceProgress(code, userId, patch).catch((e) => {
-      onError(e instanceof Error ? e.message : "Could not sync progress.");
+      onErrorRef.current(
+        e instanceof Error ? e.message : "Could not sync progress.",
+      );
     });
-  }, [code, userId, onError]);
+  }, [code, userId]);
 
   const scheduleFlush = useCallback(
     (patch: MemberRacePatch) => {
@@ -143,6 +159,45 @@ export function RoomTypingRace({
     };
   }, [flushProgress]);
 
+  useEffect(() => {
+    performanceSamplesRef.current = [];
+  }, [raceStartMs, code]);
+
+  /** Baseline at t=0 so fast races still get ≥2 points; SVG polylines need a segment. */
+  useEffect(() => {
+    if (!typingPhase || finished || raceStartMs == null) return;
+    const baseline = buildPerformanceSample(raceStartMs, 0, 0, raceStartMs);
+    performanceSamplesRef.current = [baseline];
+    void updateMemberRaceProgress(code, userId, {
+      performanceSamples: performanceSamplesRef.current,
+    }).catch((e) => {
+      onErrorRef.current(
+        e instanceof Error ? e.message : "Could not sync chart data.",
+      );
+    });
+  }, [typingPhase, finished, raceStartMs, code, userId]);
+
+  useEffect(() => {
+    if (!typingPhase || finished || raceStartMs == null) return;
+    const id = window.setInterval(() => {
+      const ti = localIndexRef.current;
+      const er = localErrorsRef.current;
+      const sample = buildPerformanceSample(raceStartMs, ti, er);
+      performanceSamplesRef.current = appendPerformanceSample(
+        performanceSamplesRef.current,
+        sample,
+      );
+      void updateMemberRaceProgress(code, userId, {
+        performanceSamples: performanceSamplesRef.current,
+      }).catch((e) => {
+        onErrorRef.current(
+          e instanceof Error ? e.message : "Could not sync chart data.",
+        );
+      });
+    }, PERFORMANCE_SAMPLE_MS);
+    return () => clearInterval(id);
+  }, [typingPhase, finished, raceStartMs, code, userId]);
+
   const completeRace = useCallback(async () => {
     if (raceStartMs == null || !passage.length) return;
     const end = Date.now();
@@ -150,6 +205,19 @@ export function RoomTypingRace({
     const errors = localErrorsRef.current;
     const wpm = computeWpm(passage.length, duration);
     const accuracy = computeAccuracy(passage.length, errors);
+    if (performanceSamplesRef.current.length === 0) {
+      performanceSamplesRef.current = [
+        buildPerformanceSample(raceStartMs, 0, 0, raceStartMs),
+      ];
+    }
+    performanceSamplesRef.current = appendPerformanceSample(
+      performanceSamplesRef.current,
+      {
+        offsetMs: Math.max(0, end - raceStartMs),
+        wpm,
+        accuracy,
+      },
+    );
     try {
       await updateMemberRaceProgress(code, userId, {
         typedIndex: passage.length,
@@ -157,11 +225,12 @@ export function RoomTypingRace({
         finishedAt: Timestamp.fromMillis(end),
         wpm,
         accuracy,
+        performanceSamples: performanceSamplesRef.current,
       });
     } catch {
-      onError("Could not save your result.");
+      onErrorRef.current("Could not save your result.");
     }
-  }, [raceStartMs, passage.length, code, userId, onError]);
+  }, [raceStartMs, passage.length, code, userId]);
 
   const applyChar = useCallback(
     (ch: string) => {
@@ -289,7 +358,7 @@ export function RoomTypingRace({
         </div>
       </div>
       <p className="text-xs text-zinc-500 dark:text-zinc-400">
-        Wrong keys count toward accuracy. Tap the passage and type — no backspace in
+        Wrong keys count toward accuracy. Tap the passage and type - no backspace in
         this build.
       </p>
     </div>
@@ -321,6 +390,12 @@ export function RoomResults({
     [room, members],
   );
   const winner = rows[0];
+  const seriesByUid = useMemo(
+    () => getPerformanceSeriesMap(room, members),
+    [room, members],
+  );
+  const showChart =
+    room.status === "done" && Object.keys(seriesByUid).length > 0;
 
   return (
     <div className="w-full min-w-0 max-w-full space-y-4">
@@ -360,6 +435,9 @@ export function RoomResults({
                   {r.uid === room.hostId ? (
                     <span className="ml-2 text-xs text-zinc-500">(host)</span>
                   ) : null}
+                  {isTypingBotUid(r.uid) ? (
+                    <span className="ml-2 text-xs text-zinc-500">(bot)</span>
+                  ) : null}
                 </td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums sm:px-4">
                   {r.wpm}
@@ -372,6 +450,9 @@ export function RoomResults({
           </tbody>
         </table>
       </div>
+      {showChart ? (
+        <RacePerformanceChart rows={rows} seriesByUid={seriesByUid} />
+      ) : null}
     </div>
   );
 }

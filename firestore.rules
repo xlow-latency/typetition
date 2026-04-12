@@ -2,6 +2,16 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function memberBotTrainingUnchanged() {
+      let req = request.resource.data;
+      let r = resource.data;
+      return ((!r.keys().hasAny(['botTargetWpm']) && !req.keys().hasAny(['botTargetWpm']))
+          || (r.keys().hasAny(['botTargetWpm']) && req.keys().hasAny(['botTargetWpm']) && req.botTargetWpm == r.botTargetWpm))
+        && ((!r.keys().hasAny(['botTargetAccuracy']) && !req.keys().hasAny(['botTargetAccuracy']))
+          || (r.keys().hasAny(['botTargetAccuracy']) && req.keys().hasAny(['botTargetAccuracy']) && req.botTargetAccuracy == r.botTargetAccuracy));
+    }
+
     match /rooms/{code} {
       allow read: if request.auth != null;
 
@@ -33,10 +43,23 @@ service cloud.firestore {
           );
 
         allow update: if request.auth != null
-          && request.auth.uid == uid
-          && request.resource.data.label == resource.data.label
-          && request.resource.data.joinedAt == resource.data.joinedAt
-          && request.resource.data.expireAt == resource.data.expireAt;
+          && memberBotTrainingUnchanged()
+          && (
+            (
+              request.auth.uid == uid
+              && request.resource.data.label == resource.data.label
+              && request.resource.data.joinedAt == resource.data.joinedAt
+              && request.resource.data.expireAt == resource.data.expireAt
+            )
+            || (
+              get(/databases/$(database)/documents/rooms/$(code)).data.hostId == request.auth.uid
+              && uid.matches('^typbot_[A-Za-z0-9]+$')
+              && request.resource.data.label == resource.data.label
+              && request.resource.data.joinedAt == resource.data.joinedAt
+              && request.resource.data.expireAt == resource.data.expireAt
+              && get(/databases/$(database)/documents/rooms/$(code)).data.status == 'racing'
+            )
+          );
 
         allow delete: if request.auth != null && (
           request.auth.uid == uid

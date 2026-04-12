@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { userLabel } from "@/lib/profile-label";
 import {
+  addTypingBot,
   admitSpectator,
   demoteToSpectator,
   ensureInRoom,
@@ -13,6 +14,7 @@ import {
   finalizeRaceIfComplete,
   kickMember,
   leaveRoom,
+  MAX_TYPING_BOTS,
   memberDocExists,
   removeLobbySpectator,
   roomDocumentExists,
@@ -23,6 +25,15 @@ import {
   subscribeToOwnMembership,
   subscribeToRoom,
 } from "@/lib/rooms/room-service";
+import { HostBotRaceDriver } from "@/components/room/host-bot-race";
+import {
+  BOT_TARGET_ACCURACY_MAX,
+  BOT_TARGET_ACCURACY_MIN,
+  BOT_TARGET_WPM_MAX,
+  BOT_TARGET_WPM_MIN,
+  formatBotPresetSummary,
+} from "@/lib/typing/bot-config";
+import { isTypingBotUid } from "@/lib/typing/bot-ids";
 import { subscribeToOwnSpectator } from "@/lib/rooms/subscribe-user-spectator";
 import type {
   MemberDocument,
@@ -57,6 +68,10 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
   const [leaving, setLeaving] = useState(false);
   const [hostActionUid, setHostActionUid] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [addingBot, setAddingBot] = useState(false);
+  const [customBotWpm, setCustomBotWpm] = useState("70");
+  const [customBotAccuracy, setCustomBotAccuracy] = useState("95");
+  const [customBotLabel, setCustomBotLabel] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const hadMemberEver = useRef(false);
   const hadSpectEver = useRef(false);
@@ -82,6 +97,11 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     } catch {
       setError("Could not copy to clipboard.");
     }
+  }, []);
+
+  /** Stable identity so child race effects (performance sample interval) are not reset every Firestore tick. */
+  const reportRaceError = useCallback((msg: string) => {
+    setError(msg);
   }, []);
 
   const handleLeaveRoom = useCallback(async () => {
@@ -165,6 +185,66 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
     [user, room, code],
   );
 
+  const handleAddRandomBot = useCallback(async () => {
+    if (!user || !room) return;
+    setAddingBot(true);
+    setError(null);
+    try {
+      await addTypingBot(code, user.uid, { preset: "random" });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not add bot.");
+    } finally {
+      setAddingBot(false);
+    }
+  }, [user, room, code]);
+
+  const handleAddCustomBot = useCallback(async () => {
+    if (!user || !room) return;
+    const wpm = Number.parseInt(customBotWpm, 10);
+    const acc = Number.parseInt(customBotAccuracy, 10);
+    if (
+      !Number.isFinite(wpm) ||
+      !Number.isFinite(acc) ||
+      Number.isNaN(wpm) ||
+      Number.isNaN(acc)
+    ) {
+      setError("Enter whole numbers for WPM and accuracy.");
+      return;
+    }
+    if (
+      wpm < BOT_TARGET_WPM_MIN ||
+      wpm > BOT_TARGET_WPM_MAX ||
+      acc < BOT_TARGET_ACCURACY_MIN ||
+      acc > BOT_TARGET_ACCURACY_MAX
+    ) {
+      setError(
+        `WPM must be ${BOT_TARGET_WPM_MIN}–${BOT_TARGET_WPM_MAX}, accuracy ${BOT_TARGET_ACCURACY_MIN}–${BOT_TARGET_ACCURACY_MAX}.`,
+      );
+      return;
+    }
+    setAddingBot(true);
+    setError(null);
+    try {
+      await addTypingBot(code, user.uid, {
+        preset: "custom",
+        targetWpm: wpm,
+        targetAccuracy: acc,
+        label: customBotLabel.trim() || undefined,
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not add bot.");
+    } finally {
+      setAddingBot(false);
+    }
+  }, [
+    user,
+    room,
+    code,
+    customBotWpm,
+    customBotAccuracy,
+    customBotLabel,
+  ]);
+
   const handleRemoveSpectator = useCallback(
     async (targetUid: string) => {
       if (!user || !room) return;
@@ -214,7 +294,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
   }, [code]);
 
   /**
-   * If our member or spectator doc is removed, leave the room UI — unless we
+   * If our member or spectator doc is removed, leave the room UI - unless we
    * left on purpose, were admitted (spectator→member), or demoted (member→spectator).
    */
   useEffect(() => {
@@ -390,7 +470,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
         </h1>
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
           {isHost
-            ? "Share the link or code so people can join as spectators; admit them when they should race. Start when at least two participants are ready."
+            ? "Share the link or code so people can join as spectators; admit them when they should race. You can add typing bots so races can start without a second human. Start when at least two participants are ready."
             : "You join as a spectator until the host admits you. The code matches the room in your URL if you need it."}
         </p>
       </div>
@@ -453,7 +533,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
                   Invite &amp; admit
                 </p>
                 <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  Only you can copy the room link — others join as spectators until
+                  Only you can copy the room link - others join as spectators until
                   you admit them to race.
                 </p>
               </div>
@@ -472,6 +552,103 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
                 >
                   Copy code
                 </button>
+              </div>
+            </div>
+          ) : null}
+
+          {room.status === "lobby" && isHost ? (
+            <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-950">
+              <p className="text-sm font-medium text-zinc-900 dark:text-zinc-50">
+                Typing bots
+              </p>
+              <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                Bots join the racer list immediately and type when the race starts.
+                Add a random bot (varied speed and ~2% mistakes) or set WPM and
+                target accuracy yourself. Remove bots like any other player before
+                the race.
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void handleAddRandomBot()}
+                  disabled={
+                    addingBot ||
+                    joining ||
+                    leaving ||
+                    Object.keys(members).filter((id) => isTypingBotUid(id))
+                      .length >= MAX_TYPING_BOTS
+                  }
+                  className="rounded-full border border-zinc-300 bg-transparent px-4 py-2 text-sm font-medium text-zinc-900 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-100 dark:hover:bg-zinc-900"
+                >
+                  {addingBot ? "Adding…" : "Add random bot"}
+                </button>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {
+                    Object.keys(members).filter((id) => isTypingBotUid(id)).length
+                  }
+                  /{MAX_TYPING_BOTS} bots
+                </p>
+              </div>
+              <div className="mt-4 space-y-3 border-t border-zinc-100 pt-4 dark:border-zinc-800">
+                <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Custom bot
+                </p>
+                <div className="grid gap-3 sm:grid-cols-[auto_auto_1fr_auto] sm:items-end">
+                  <label className="flex min-w-0 flex-col gap-1 text-xs text-zinc-600 dark:text-zinc-400">
+                    WPM
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={BOT_TARGET_WPM_MIN}
+                      max={BOT_TARGET_WPM_MAX}
+                      value={customBotWpm}
+                      onChange={(e) => setCustomBotWpm(e.target.value)}
+                      className="w-full min-w-[5rem] rounded-lg border border-zinc-200 bg-white px-2 py-1.5 font-mono text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                  </label>
+                  <label className="flex min-w-0 flex-col gap-1 text-xs text-zinc-600 dark:text-zinc-400">
+                    Target accuracy %
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={BOT_TARGET_ACCURACY_MIN}
+                      max={BOT_TARGET_ACCURACY_MAX}
+                      value={customBotAccuracy}
+                      onChange={(e) => setCustomBotAccuracy(e.target.value)}
+                      className="w-full min-w-[5rem] rounded-lg border border-zinc-200 bg-white px-2 py-1.5 font-mono text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                  </label>
+                  <label className="flex min-w-0 flex-col gap-1 text-xs text-zinc-600 dark:text-zinc-400 sm:col-span-1">
+                    Display name (optional)
+                    <input
+                      type="text"
+                      maxLength={48}
+                      value={customBotLabel}
+                      onChange={(e) => setCustomBotLabel(e.target.value)}
+                      placeholder="e.g. Coach"
+                      className="w-full rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleAddCustomBot()}
+                    disabled={
+                      addingBot ||
+                      joining ||
+                      leaving ||
+                      Object.keys(members).filter((id) => isTypingBotUid(id))
+                        .length >= MAX_TYPING_BOTS
+                    }
+                    className="rounded-full bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                  >
+                    {addingBot ? "Adding…" : "Add custom bot"}
+                  </button>
+                </div>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-500">
+                  WPM {BOT_TARGET_WPM_MIN}–{BOT_TARGET_WPM_MAX}; accuracy{" "}
+                  {BOT_TARGET_ACCURACY_MIN}–{BOT_TARGET_ACCURACY_MAX}% (higher means
+                  fewer simulated mistakes).
+                </p>
               </div>
             </div>
           ) : null}
@@ -504,7 +681,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
               </div>
               {memberEntries.length < 2 ? (
                 <p className="text-sm text-zinc-600 dark:text-zinc-400">
-                  Waiting for at least one more admitted participant — you need
+                  Waiting for at least one more admitted participant - you need
                   two people in the racer list to start.
                 </p>
               ) : null}
@@ -513,7 +690,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
 
           {room.status === "lobby" && !isHost && isLobbySpectator ? (
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              You’re in the room as a spectator. Wait for the host to admit you
+              You&apos;re in the room as a spectator. Wait for the host to admit you
               to race, or watch the race.
             </p>
           ) : null}
@@ -529,6 +706,20 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
 
           {room.status === "racing" &&
           isRaceTypingPhase(room, nowMs) &&
+          room.passageText &&
+          isHost &&
+          Object.keys(members).some((id) => isTypingBotUid(id)) ? (
+            <HostBotRaceDriver
+              code={code}
+              room={room}
+              members={members}
+              hostUserId={user.uid}
+              onError={reportRaceError}
+            />
+          ) : null}
+
+          {room.status === "racing" &&
+          isRaceTypingPhase(room, nowMs) &&
           room.passageText ? (
             <RoomTypingRace
               key={`${code}-${String(getRaceStartMs(room))}`}
@@ -536,7 +727,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
               room={room}
               userId={user.uid}
               members={members}
-              onError={(msg) => setError(msg)}
+              onError={reportRaceError}
               nowMs={nowMs}
             />
           ) : null}
@@ -575,6 +766,11 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
                             (host)
                           </span>
                         ) : null}
+                        {isTypingBotUid(uid) ? (
+                          <span className="ml-2 text-xs text-zinc-500 dark:text-zinc-400">
+                            (bot)
+                          </span>
+                        ) : null}
                         {m.finishedAt ? (
                           <span className="ml-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
                             Done
@@ -584,7 +780,7 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
                       </span>
                       {isHost && uid !== room.hostId ? (
                         <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                          {room.status === "lobby" ? (
+                          {room.status === "lobby" && !isTypingBotUid(uid) ? (
                             <button
                               type="button"
                               onClick={() => void handleDemote(uid)}
@@ -607,6 +803,11 @@ export function RoomLobby({ routeCode }: { routeCode: string }) {
                         </div>
                       ) : null}
                     </div>
+                    {isTypingBotUid(uid) ? (
+                      <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                        {formatBotPresetSummary(m)}
+                      </p>
+                    ) : null}
                     {showProgress ? (
                       <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
                         <div

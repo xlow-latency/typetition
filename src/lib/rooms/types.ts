@@ -11,12 +11,19 @@ export type RaceResultRow = {
   rank: number;
 };
 
+/** One snapshot of live stats while racing (ms from typing phase start). */
+export type PerformanceSample = {
+  offsetMs: number;
+  wpm: number;
+  accuracy: number;
+};
+
 export type RoomDocument = {
   code: string;
   hostId: string;
   status: RoomStatus;
   createdAt: Timestamp;
-  /** Firestore TTL field — delete document after this time (typically ~5 days after create). */
+  /** Firestore TTL field - delete document after this time (typically ~5 days after create). */
   expireAt: Timestamp;
   /** Set when the host starts the race. */
   passageText?: string;
@@ -25,6 +32,11 @@ export type RoomDocument = {
   endedAt?: Timestamp;
   /** Written when status becomes `done`; used for leaderboard after member docs are removed. */
   resultsSnapshot?: RaceResultRow[];
+  /**
+   * Copied from member docs when the race ends so charts work after members leave.
+   * Key = member uid.
+   */
+  performanceSeriesByUid?: Record<string, PerformanceSample[]>;
 };
 
 /**
@@ -49,4 +61,12 @@ export type MemberDocument = {
   finishedAt?: Timestamp;
   wpm?: number;
   accuracy?: number;
+  /**
+   * Synthetic bot members only (`typbot_*`). Set when the host adds a custom bot;
+   * omitted for random bots (speed/accuracy come from the bot id).
+   */
+  botTargetWpm?: number;
+  botTargetAccuracy?: number;
+  /** Throttled samples during the race; copied to the room doc when the race finishes. */
+  performanceSamples?: PerformanceSample[];
 };

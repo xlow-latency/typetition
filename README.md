@@ -55,9 +55,9 @@ npm start
 ```
 
 ## Scripts
-- `npm run dev` — start Next.js in development
-- `npm run build` — production build
-- `npm run start` — run the built app
-- `npm run lint` — ESLint
-- `npm test` — Jest suite
-- `npm run check` — lint then tests
+- `npm run dev` - start Next.js in development
+- `npm run build` - production build
+- `npm run start` - run the built app
+- `npm run lint` - ESLint
+- `npm test` - Jest suite
+- `npm run check` - lint then tests
